@@ -91,6 +91,8 @@ sudo spark urls --manifest /opt/gcp-proxy-spark/current/manifest.json
 
 同一令牌通过 `?format=singbox`、`?format=clash`、`?format=shadowrocket` 获取不同载荷。没有一个载荷能通用所有客户端。sing-box 输出是本地 mixed 代理配置，不自动接管设备 TUN/VPN；移动端可能需要在客户端启用 VPN/TUN 设置。
 
+在线订阅每次刷新都会读取当月协议用量，节点显示为 `vless-80.5GB`、`hy2-80.5GB`、`tuic5-80.5GB` 或 `anytls-80.5GB`；不足 0.1 GB 时显示 MB。顶部通过标准订阅信息提供上传、下载、可用总量及下次 UTC 月初重置日期，具体排版由客户端决定。离线生成的配置不包含实时用量。
+
 公开页面：`https://YOUR_PUBLIC_IP/traffic`。它没有登录，只公开协议汇总，不提供管理或命令执行接口。订阅地址相当于密码，不要贴在 issue、截图或公开日志里。
 
 ## 流量口径与限制

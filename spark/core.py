@@ -1,4 +1,8 @@
-"""Validated manifest and structured server/client renderers. No production data."""
+"""core.py validates manifests and renders structured server and client profiles.
+Server credentials stay in the manifest, while client renderers publish only the
+fields required by each supported protocol. Optional request-local traffic labels
+change display names without changing node identities, ordering, or authentication.
+"""
 import base64
 import ipaddress
 import json
@@ -140,8 +144,13 @@ EXHAUSTED = "流量已耗尽"
 
 
 def name(m, n, exhausted=False):
+    """name returns a client label, optionally supplied by the live subscription.
+    Offline rendering retains descriptive labels; request-local traffic names apply
+    consistently to proxies and their selector references in every client format.
+    """
     label = "推荐·TCP" if n["protocol"] in ("vless", "anytls") else "需UDP" if n["protocol"] in ("tuic", "hysteria2") else "兼容·无TLS"
     title = f'{m["region"]} | {n["protocol"]} | {label} | {n["id"]}'
+    title = m.get("_traffic_names", {}).get(n["id"], title)
     # Clients show node names after a refresh, so the cutoff is visible without opening the web page.
     return f"{EXHAUSTED} | {title}" if exhausted else title
 

@@ -44,8 +44,29 @@ class WebTests(unittest.TestCase):
                 self.assertEqual(r.status, 200)
                 self.assertTrue(r.read())
                 self.assertIn("upload=1234", r.headers["subscription-userinfo"])
-                self.assertNotIn("expire=", r.headers["subscription-userinfo"])
+                self.assertIn("expire=", r.headers["subscription-userinfo"])
                 self.assertEqual(r.headers["Cache-Control"], "no-store")
+
+    def test_refresh_updates_legacy_labels_without_changing_credentials(self):
+        """Refresh a subscription after its protocol counter changes.
+        Names and quota metadata must update together while node authentication
+        and the persisted manifest remain unchanged across both HTTP requests.
+        """
+        with self.get(self.sub + "?format=singbox") as r:
+            before = json.load(r)["outbounds"][2]
+            self.assertEqual(before["tag"], "vless-0.0MB")
+        state = json.loads(self.state.read_text())
+        for bucket in state["months"].values():
+            for key in bucket["counters"]:
+                bucket["counters"][key] = 80_500_000_000
+        atomic_json(self.state, state)
+        with self.get(self.sub + "?format=singbox") as r:
+            after = json.load(r)["outbounds"][2]
+            self.assertEqual(after["tag"], "vless-80.5GB")
+            self.assertIn("upload=80500000000", r.headers["subscription-userinfo"])
+            self.assertTrue(r.headers["profile-title"].startswith("base64:"))
+        self.assertEqual(before["uuid"], after["uuid"])
+        self.assertEqual(json.loads(self.manifest.read_text()), self.m)
 
     def test_invalid_token_404(self):
         with self.assertRaises(HTTPError) as e:
