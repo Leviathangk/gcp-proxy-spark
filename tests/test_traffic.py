@@ -1,8 +1,12 @@
 from datetime import datetime, timezone
 import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
-from spark.traffic import advance, counter_key, public_report
+from spark.core import atomic_json
+from spark.traffic import advance, collect, counter_key, ensure_counters, public_report
 from tests.helpers import fixture
 
 
@@ -63,3 +67,71 @@ class TrafficTests(unittest.TestCase):
     def test_same_time_idempotent(self):
         s = advance(None, self.m, {self.k: 100}, "boot", self.t)
         self.assertEqual(advance(s, self.m, {self.k: 100}, "boot", self.t), s)
+
+
+class CutoffTests(unittest.TestCase):
+    def setUp(self):
+        self.m = fixture()
+        self.m["cutoff_bytes"] = 198_000_000_000
+        self.k = counter_key(self.m["nodes"][0], "upload")
+        self.t = ts("2026-03-15T12:00:00")
+
+    def test_exhausted_only_at_or_above_cutoff(self):
+        s = advance(None, self.m, {self.k: 197_999_999_999}, "boot", self.t)
+        r = public_report(s, self.m, self.t)
+        self.assertFalse(r["exhausted"])
+        self.assertEqual(r["quota_action"], "cutoff")
+        s = advance(s, self.m, {self.k: 198_000_000_000}, "boot", self.t + 10)
+        self.assertTrue(public_report(s, self.m, self.t + 10)["exhausted"])
+
+    def test_cutoff_lifts_in_next_utc_month(self):
+        s = advance(None, self.m, {self.k: 199_000_000_000}, "boot", self.t)
+        self.assertTrue(public_report(s, self.m, self.t)["exhausted"])
+        self.assertFalse(public_report(s, self.m, ts("2026-04-01T00:00:01"))["exhausted"])
+
+    def test_without_cutoff_stays_display_only(self):
+        del self.m["cutoff_bytes"]
+        s = advance(None, self.m, {self.k: 250_000_000_000}, "boot", self.t)
+        r = public_report(s, self.m, self.t)
+        self.assertFalse(r["exhausted"])
+        self.assertEqual(r["quota_action"], "display-only")
+
+    def run_ensure(self, existing, cutoff):
+        with mock.patch("spark.traffic.nft_json", return_value=existing), \
+                mock.patch("spark.traffic.subprocess.run") as run:
+            ensure_counters(self.m, cutoff)
+        return run.call_args.kwargs["input"] if run.called else ""
+
+    def test_drop_rules_only_when_cut_off(self):
+        script = self.run_ensure(None, False)
+        self.assertIn("chain inet proxy_spark cutoff_in", script)
+        self.assertNotIn("drop", script)
+        script = self.run_ensure(None, True)
+        for n in self.m["nodes"]:
+            if n["enabled"]:
+                proto = "udp" if n["protocol"] in ("tuic", "hysteria2") else "tcp"
+                self.assertIn(f'add rule inet proxy_spark cutoff_in {proto} dport {n["port"]} drop', script)
+                self.assertIn(f'add rule inet proxy_spark cutoff_out {proto} sport {n["port"]} drop', script)
+
+    def test_drop_rules_removed_when_cutoff_lifts(self):
+        table = {"nftables": [{"table": {"name": "proxy_spark", "handle": 1, "comment": "gcp-proxy-spark-owned-v1"}},
+                              {"chain": {"name": "cutoff_in"}}, {"chain": {"name": "cutoff_out"}},
+                              {"rule": {"chain": "cutoff_in", "handle": 7, "comment": "x_0123456789abcdef_in"}}]}
+        script = self.run_ensure(table, False)
+        self.assertIn("delete rule inet proxy_spark cutoff_in handle 7", script)
+        self.assertNotIn("add chain", script)
+
+    def test_collector_enforces_cutoff_in_crossing_sample(self):
+        previous = advance(None, self.m, {self.k: 197_999_999_999}, "boot", self.t)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "traffic.json"
+            atomic_json(path, previous)
+            with mock.patch("spark.traffic.load", return_value=self.m), \
+                    mock.patch("spark.traffic.time.time", return_value=self.t + 10), \
+                    mock.patch("spark.traffic.snapshot", return_value=({self.k: 198_000_000_000}, "boot")), \
+                    mock.patch("spark.traffic.ensure_counters") as ensure, \
+                    mock.patch("spark.traffic.subprocess.run", return_value=mock.Mock(returncode=0)):
+                collect("unused-manifest", path, once=True)
+            self.assertEqual([call.args[1] for call in ensure.call_args_list], [False, True])
+            state = json.loads(path.read_text())
+            self.assertTrue(public_report(state, self.m, self.t + 10)["exhausted"])

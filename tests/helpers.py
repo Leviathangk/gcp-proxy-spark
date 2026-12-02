@@ -17,4 +17,5 @@ def fixture():
         nodes.append(n)
     return {"schema": 1, "mode": "singbox", "address": "192.0.2.1", "region": "TEST",
             "target_versions": VERSIONS.copy(), "subscription_token": "TEST_ONLY_" + "0" * 32,
-            "quota_bytes": 200_000_000_000, "allow_insecure_vmess": False, "nodes": nodes}
+            "quota_bytes": 200_000_000_000, "cutoff_bytes": None,
+            "allow_insecure_vmess": False, "nodes": nodes}

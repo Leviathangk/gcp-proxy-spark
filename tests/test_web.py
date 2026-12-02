@@ -98,3 +98,30 @@ class WebTests(unittest.TestCase):
         atomic_json(self.state, s)
         with self.get(self.sub) as r:
             self.assertEqual(r.status, 200)
+
+
+class CutoffWebTests(WebTests):
+    def exhaust(self, cutoff):
+        self.m["cutoff_bytes"] = cutoff
+        atomic_json(self.manifest, self.m)
+        s = json.loads(self.state.read_text())
+        for month in s["months"].values():
+            for key in month["counters"]:
+                month["counters"][key] = 198_000_000_000
+        atomic_json(self.state, s)
+
+    def test_exhausted_subscription_renames_nodes_and_reports_full(self):
+        self.exhaust(198_000_000_000)
+        with self.get(self.sub) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("total=198000000000", r.headers["subscription-userinfo"])
+            self.assertIn("流量已耗尽", r.read().decode())
+        with self.get("/api/traffic") as r:
+            report = json.load(r)
+        self.assertTrue(report["exhausted"])
+        self.assertEqual(report["quota_action"], "cutoff")
+
+    def test_below_cutoff_keeps_normal_names(self):
+        self.exhaust(198_000_000_001)
+        with self.get(self.sub) as r:
+            self.assertNotIn("流量已耗尽", r.read().decode())

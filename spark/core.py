@@ -54,6 +54,10 @@ def validate(m):
         raise ValueError("Subscription token must have at least 32 URL-safe characters")
     if not isinstance(m.get("quota_bytes"), int) or m["quota_bytes"] <= 0:
         raise ValueError("quota_bytes must be positive")
+    # Migrate older manifests to the default monthly cutoff. Explicit null opts out.
+    m.setdefault("cutoff_bytes", 198_000_000_000)
+    if m.get("cutoff_bytes") is not None and (type(m["cutoff_bytes"]) is not int or m["cutoff_bytes"] <= 0):
+        raise ValueError("cutoff_bytes must be a positive integer or null")
     if not isinstance(m.get("region"), str) or not 1 <= len(m["region"]) <= 40:
         raise ValueError("region must be 1..40 characters")
     ids, ports = set(), set()
@@ -121,7 +125,8 @@ def new_manifest(address, region, mode, binary, reality_host):
         nodes.append(n)
     return validate({"schema": 1, "address": address, "region": region, "mode": mode,
                      "target_versions": VERSIONS.copy(), "subscription_token": secrets.token_urlsafe(32),
-                     "quota_bytes": 200_000_000_000, "allow_insecure_vmess": False, "nodes": nodes})
+                     "quota_bytes": 200_000_000_000, "cutoff_bytes": 198_000_000_000,
+                     "allow_insecure_vmess": False, "nodes": nodes})
 
 
 def selected(m, client=None, published=False):
@@ -131,9 +136,14 @@ def selected(m, client=None, published=False):
                    and (not published or n["published"])], key=lambda n: (n["priority"], n["id"]))
 
 
-def name(m, n):
+EXHAUSTED = "流量已耗尽"
+
+
+def name(m, n, exhausted=False):
     label = "推荐·TCP" if n["protocol"] in ("vless", "anytls") else "需UDP" if n["protocol"] in ("tuic", "hysteria2") else "兼容·无TLS"
-    return f'{m["region"]} | {n["protocol"]} | {label} | {n["id"]}'
+    title = f'{m["region"]} | {n["protocol"]} | {label} | {n["id"]}'
+    # Clients show node names after a refresh, so the cutoff is visible without opening the web page.
+    return f"{EXHAUSTED} | {title}" if exhausted else title
 
 
 def server_config(m, cert=CERT, key=KEY):
@@ -164,11 +174,11 @@ def server_config(m, cert=CERT, key=KEY):
             "outbounds": [{"type": "direct", "tag": "direct"}], "route": {"final": "direct"}}
 
 
-def singbox_config(m):
+def singbox_config(m, exhausted=False):
     out = []
     for n in selected(m, "singbox", True):
         p = n["protocol"]
-        b = {"type": p, "tag": name(m, n), "server": m["address"], "server_port": n["port"]}
+        b = {"type": p, "tag": name(m, n, exhausted), "server": m["address"], "server_port": n["port"]}
         if p in ("vless", "vmess", "tuic"):
             b["uuid"] = n["uuid"]
         if p in ("anytls", "hysteria2", "tuic"):
@@ -197,11 +207,11 @@ def singbox_config(m):
             "route": {"final": "proxy"}}
 
 
-def clash_config(m):
+def clash_config(m, exhausted=False):
     out = []
     for n in selected(m, "clash", True):
         p = n["protocol"]
-        b = {"name": name(m, n), "type": p, "server": m["address"], "port": n["port"], "udp": True}
+        b = {"name": name(m, n, exhausted), "type": p, "server": m["address"], "port": n["port"], "udp": True}
         if p in ("vless", "vmess", "tuic"):
             b["uuid"] = n["uuid"]
         if p in ("anytls", "hysteria2", "tuic"):
@@ -228,11 +238,11 @@ def clash_config(m):
             "rules": ["MATCH,Proxy"]}
 
 
-def shadowrocket_uris(m):
+def shadowrocket_uris(m, exhausted=False):
     links = []
     host = f'[{m["address"]}]' if ":" in m["address"] else m["address"]
     for n in selected(m, "shadowrocket", True):
-        p, title = n["protocol"], name(m, n)
+        p, title = n["protocol"], name(m, n, exhausted)
         if p == "vmess":
             data = {"v": "2", "ps": title, "add": m["address"], "port": str(n["port"]), "id": n["uuid"],
                     "aid": "0", "scy": "auto", "net": "ws", "type": "none", "host": "", "path": "/spark", "tls": ""}
@@ -254,13 +264,13 @@ def shadowrocket_uris(m):
     return "\n".join(links) + "\n"
 
 
-def subscription(m, fmt):
+def subscription(m, fmt, exhausted=False):
     if fmt == "singbox":
-        return json.dumps(singbox_config(m), ensure_ascii=False, indent=2).encode(), "application/json"
+        return json.dumps(singbox_config(m, exhausted), ensure_ascii=False, indent=2).encode(), "application/json"
     if fmt == "clash":
-        return yaml.safe_dump(clash_config(m), allow_unicode=True, sort_keys=False).encode(), "text/yaml; charset=utf-8"
+        return yaml.safe_dump(clash_config(m, exhausted), allow_unicode=True, sort_keys=False).encode(), "text/yaml; charset=utf-8"
     if fmt == "shadowrocket":
-        return base64.b64encode(shadowrocket_uris(m).encode()), "text/plain; charset=utf-8"
+        return base64.b64encode(shadowrocket_uris(m, exhausted).encode()), "text/plain; charset=utf-8"
     raise ValueError("Unknown subscription format")
 
 
@@ -270,6 +280,7 @@ def redacted_plan(m, old=None):
     before, after = inventory(old), inventory(m)
     return {"mode": m["mode"], "versions": VERSIONS, "added": sorted(after.keys() - before.keys()),
             "removed": sorted(before.keys() - after.keys()), "changed": sorted(k for k in before.keys() & after.keys() if before[k] != after[k]),
-            "nodes": after, "quota_bytes": m["quota_bytes"], "quota_action": "display-only",
+            "nodes": after, "quota_bytes": m["quota_bytes"], "cutoff_bytes": m.get("cutoff_bytes"),
+            "quota_action": "cutoff" if m.get("cutoff_bytes") else "display-only",
             "private_config_changed": bool(old and m != old),
             "notes": ["VMess WS disabled unless explicitly acknowledged", "No cloud provisioning or billing", "No firewall ACCEPT rules; operator must authorize network access"]}

@@ -1,4 +1,9 @@
-"""Owned nftables inet counters: both IP families, no filtering, no shaping."""
+"""Owned nftables inet counters for both IP families.
+
+Counting never filters. The only filtering is the optional monthly cutoff: once
+the UTC month total reaches cutoff_bytes, drop rules for the node ports are
+added in separate owned chains, and removed again when the month resets.
+"""
 import copy
 from datetime import datetime, timezone
 import fcntl
@@ -50,7 +55,12 @@ def nft_json():
     return doc
 
 
-def ensure_counters(m):
+def cutoff_key(n, direction):
+    digest = hashlib.sha256(f'{n["id"]}:{n["protocol"]}:{n["port"]}'.encode()).hexdigest()[:16]
+    return f"x_{digest}_{direction}"
+
+
+def ensure_counters(m, cutoff=False):
     existing = nft_json()
     entries = existing["nftables"] if existing else []
     if existing:
@@ -59,11 +69,16 @@ def ensure_counters(m):
             raise RuntimeError("nftables table name conflict; refusing adoption")
     counters = {x["counter"]["name"] for x in entries if "counter" in x}
     rules = [x["rule"] for x in entries if "rule" in x]
+    chains = {x["chain"]["name"] for x in entries if "chain" in x}
     desired, commands = {}, []
     if not existing:
         commands += [f'add table inet {TABLE} {{ comment "gcp-proxy-spark-owned-v1"; }}',
                      f'add chain inet {TABLE} ingress {{ type filter hook input priority -10; policy accept; }}',
                      f'add chain inet {TABLE} egress {{ type filter hook output priority -10; policy accept; }}']
+    # Cutoff chains run before the counters, so dropped packets are not counted.
+    for chain, hook in (("cutoff_in", "input"), ("cutoff_out", "output")):
+        if chain not in chains:
+            commands.append(f'add chain inet {TABLE} {chain} {{ type filter hook {hook} priority -20; policy accept; }}')
     for n in selected(m):
         proto = "udp" if n["protocol"] in ("tuic", "hysteria2") else "tcp"
         for direction, chain, port in (("upload", "ingress", "dport"), ("download", "egress", "sport")):
@@ -71,6 +86,10 @@ def ensure_counters(m):
             desired[key] = (chain, f'{proto} {port} {n["port"]} counter name {key} comment "{key}"')
             if key not in counters:
                 commands.append(f"add counter inet {TABLE} {key}")
+        if cutoff:
+            for direction, chain, port in (("in", "cutoff_in", "dport"), ("out", "cutoff_out", "sport")):
+                key = cutoff_key(n, direction)
+                desired[key] = (chain, f'{proto} {port} {n["port"]} drop comment "{key}"')
     present = set()
     for rule in rules:
         comment = rule.get("comment", "")
@@ -151,9 +170,11 @@ def public_report(state, m, now=None, service_active=None):
     upload = sum(n["upload"] for n in groups.values())
     download = sum(n["download"] for n in groups.values())
     age = max(0, now - state["updated_at"])
+    cutoff = m.get("cutoff_bytes")
     return {"month": month, "timezone": "UTC", "upload": upload, "download": download,
             "total": upload + download, "quota_bytes": m["quota_bytes"], "over_reference": upload + download >= m["quota_bytes"],
-            "quota_action": "display-only", "updated_at": state["updated_at"], "stale": age > 180,
+            "quota_action": "cutoff" if cutoff else "display-only", "cutoff_bytes": cutoff,
+            "exhausted": bool(cutoff) and upload + download >= cutoff, "updated_at": state["updated_at"], "stale": age > 180,
             "service_active": service_active, "next_reset_at": next_month(now),
             "boundary_estimated": bucket["boundary_estimated"], "protocols": groups}
 
@@ -165,10 +186,13 @@ def collect(manifest, path, once=False):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         while True:
             m = load(manifest)
-            ensure_counters(m)
-            values, generation = snapshot(m)
             old = json.loads(path.read_text()) if path.exists() else None
-            state = advance(old, m, values, generation, time.time())
+            now = time.time()
+            ensure_counters(m, bool(old) and public_report(old, m, now)["exhausted"])
+            values, generation = snapshot(m)
+            state = advance(old, m, values, generation, now)
+            # Apply the cutoff in the same sample that crosses it, not one cycle later.
+            ensure_counters(m, public_report(state, m, now)["exhausted"])
             try:
                 state["service_active"] = subprocess.run(["systemctl", "is-active", "--quiet", "spark-proxy"],
                                                         capture_output=True, timeout=3).returncode == 0

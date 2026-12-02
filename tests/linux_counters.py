@@ -53,6 +53,42 @@ def main():
     assert "drop" not in rules and "reject" not in rules, "Accounting must not filter traffic"
     print("PASS table recreation and non-filtering invariant")
 
+    # Both address families must stop forwarding without resetting accounting.
+    # This namespace contains no production interfaces, services, or traffic history.
+    before_cutoff, before_generation = snapshot(m)
+    ensure_counters(m, cutoff=True)
+    for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        with socket.socket(family) as server:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind((address, n["port"]))
+            server.listen()
+            with socket.socket(family) as client:
+                client.settimeout(0.3)
+                try:
+                    client.connect((address, n["port"]))
+                except socket.timeout:
+                    pass
+                else:
+                    raise AssertionError("Monthly cutoff allowed a new connection")
+    blocked, blocked_generation = snapshot(m)
+    assert blocked == before_cutoff and blocked_generation == before_generation
+    ensure_counters(m, cutoff=False)
+    restored, restored_generation = snapshot(m)
+    assert restored == before_cutoff and restored_generation == before_generation
+    rules = subprocess.check_output(["nft", "list", "ruleset"], text=True)
+    assert "drop" not in rules, "Month reset must remove cutoff rules"
+    for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        with socket.socket(family) as server:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind((address, n["port"]))
+            server.listen()
+            with socket.socket(family) as client:
+                client.settimeout(1)
+                client.connect((address, n["port"]))
+                connection, _ = server.accept()
+                connection.close()
+    print("PASS IPv4/IPv6 cutoff, restoration and preserved counters")
+
 
 if __name__ == "__main__":
     main()

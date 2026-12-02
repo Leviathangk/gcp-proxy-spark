@@ -106,3 +106,29 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(redacted_plan(self.m, old)["removed"], ["anytls"])
         self.m["subscription_token"] = "NEW_" + "x" * 32
         self.assertTrue(redacted_plan(self.m, old)["private_config_changed"])
+
+
+class CutoffSubscriptionTests(unittest.TestCase):
+    def setUp(self):
+        self.m = fixture()
+
+    def test_cutoff_field_validation(self):
+        for good in (None, 1, 198_000_000_000):
+            self.m["cutoff_bytes"] = good
+            validate(self.m)
+        for bad in (0, -1, 1.5, "198", True):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.m["cutoff_bytes"] = bad
+                validate(self.m)
+
+    def test_legacy_manifest_gets_default_cutoff(self):
+        self.m.pop("cutoff_bytes")
+        validate(self.m)
+        self.assertEqual(self.m["cutoff_bytes"], 198_000_000_000)
+
+    def test_exhausted_prefix_in_every_format(self):
+        names = [b["tag"] for b in singbox_config(self.m, True)["outbounds"][2:]]
+        self.assertTrue(names and all(x.startswith("流量已耗尽 | ") for x in names))
+        self.assertTrue(all(p["name"].startswith("流量已耗尽 | ") for p in clash_config(self.m, True)["proxies"]))
+        self.assertTrue(all("%E6%B5%81%E9%87%8F%E5%B7%B2%E8%80%97%E5%B0%BD" in u for u in shadowrocket_uris(self.m, True).split()))
+        self.assertNotIn("流量已耗尽", json.dumps(singbox_config(self.m), ensure_ascii=False))

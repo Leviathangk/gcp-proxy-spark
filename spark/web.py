@@ -72,8 +72,10 @@ def handler(manifest, state_path, status=None):
                 elif report["stale"] or report["service_active"] is not True:
                     self.reply(503, b'{"error":"service or accounting not ready"}')
                 else:
-                    body, mime = subscription(m, fmt[0])
-                    self.reply(200, body, mime, {"subscription-userinfo": f'upload={report["upload"]}; download={report["download"]}; total={m["quota_bytes"]}',
+                    body, mime = subscription(m, fmt[0], report["exhausted"])
+                    # With a cutoff, clients should read "full" at the point service stops.
+                    total = m.get("cutoff_bytes") or m["quota_bytes"]
+                    self.reply(200, body, mime, {"subscription-userinfo": f'upload={report["upload"]}; download={report["download"]}; total={total}',
                         "profile-update-interval": "1", "Content-Disposition": 'attachment; filename="spark-subscription"',
                         "X-Traffic-Reset-At": str(int(report["next_reset_at"]))})
             except (OSError, ValueError, KeyError, TypeError):
