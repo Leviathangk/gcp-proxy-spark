@@ -54,7 +54,7 @@ class WebTests(unittest.TestCase):
         """
         with self.get(self.sub + "?format=singbox") as r:
             before = json.load(r)["outbounds"][2]
-            self.assertEqual(before["tag"], "vless-0.0MB")
+            self.assertEqual(before["tag"], "vless-稳定优化-0.0MB")
         state = json.loads(self.state.read_text())
         for bucket in state["months"].values():
             for key in bucket["counters"]:
@@ -62,7 +62,7 @@ class WebTests(unittest.TestCase):
         atomic_json(self.state, state)
         with self.get(self.sub + "?format=singbox") as r:
             after = json.load(r)["outbounds"][2]
-            self.assertEqual(after["tag"], "vless-80.5GB")
+            self.assertEqual(after["tag"], "vless-稳定优化-80.5GB")
             self.assertIn("upload=80500000000", r.headers["subscription-userinfo"])
             self.assertTrue(r.headers["profile-title"].startswith("base64:"))
         self.assertEqual(before["uuid"], after["uuid"])

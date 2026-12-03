@@ -27,6 +27,7 @@ def subscription_display(m, report):
     subscription expiry, matching the former monthly display convention.
     """
     aliases = {"hysteria2": "hy2", "tuic": "tuic5"}
+    labels = {"vless": "稳定优化", "hysteria2": "速度优化", "anytls": "延迟优化", "tuic": "备用速度"}
     # Use the configured machine region rather than a client's mutable GeoIP database.
     flag = {"美国": "🇺🇸", "韩国": "🇰🇷"}.get(m["region"].split("·", 1)[0], "")
     names = {}
@@ -35,7 +36,9 @@ def subscription_display(m, report):
         count = usage.get("upload", 0) + usage.get("download", 0)
         # Match legacy decimal MB below 0.1 GB, then display one decimal GB.
         amount = f"{count / 1e6:.1f}MB" if count < 1e8 else f"{count / 1e9:.1f}GB"
-        names[n["id"]] = (flag + " " if flag else "") + f'{aliases.get(n["protocol"], n["protocol"])}-{amount}'
+        label = labels.get(n["protocol"])
+        suffix = f"-{label}" if label else ""
+        names[n["id"]] = (flag + " " if flag else "") + f'{aliases.get(n["protocol"], n["protocol"])}{suffix}-{amount}'
     total = m.get("cutoff_bytes") or m["quota_bytes"]
     reset = int(report["next_reset_at"])
     title = base64.b64encode(m["region"].encode()).decode()
